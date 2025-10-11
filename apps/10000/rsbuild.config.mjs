@@ -5,12 +5,21 @@ const sourceMap = !!process.env.SOURCE_MAP;
 const minify = !!process.env.MINIFY;
 
 export default defineConfig({
-	plugins: [pluginReact()],
+  plugins: [pluginReact()],
   dev: {
-    progressBar: false
+    progressBar: false,
+  },
+  performance: {
+    printFileSize: false,
+    chunkSplit: {
+      strategy: "all-in-one",
+    },
   },
   output: {
+    distPath: {
+      root: "./rsbuild-dist",
+    },
     minify,
-    sourceMap
-  }
+    sourceMap,
+  },
 });
