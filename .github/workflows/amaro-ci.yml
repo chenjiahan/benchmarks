@@ -1,0 +1,36 @@
+name: Amaro version comparison
+on:
+  push:
+    branches: [chenjiahan/amaro-2-ci-20261212]
+    paths: ['amaro-ci/**', '.github/workflows/amaro-ci.yml']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: web-infra-dev/rsbuild
+          ref: c618780f5cba980d6df6f6173dd3a9059f0d8967
+          path: corpus
+          sparse-checkout: packages/core/src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+      - run: python3 amaro-ci/run.py
+        env:
+          REPLICA: ${{ matrix.replica }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amaro-results-${{ matrix.replica }}
+          path: results.json
