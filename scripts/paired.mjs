@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { cpus, hostname, release } from 'node:os';
@@ -66,7 +66,10 @@ function run(app, order, round) {
         rmSync(resolve(nm, link), { force: true });
         symlinkSync(target, resolve(nm, link));
       }
-      assert.equal(createRequire(cwd + '/rspack.config.mjs').resolve('@rspack/cli/package.json'), dirs[id] + '/package.json');
+      // Resolve in a fresh process, like the CLI. Node caches previous symlink targets.
+      const pkg = execFileSync(process.execPath, ['-p', "require.resolve('@rspack/cli/package.json')"], { cwd, encoding: 'utf8' });
+      assert.equal(pkg.trim(), dirs[id] + '/package.json');
+      assert.equal(realpathSync(resolve(nm, '.bin/rspack')), dirs[id] + '/bin/rspack.js');
     }
     const start = performance.now();
     const result = spawnSync('/usr/bin/time', ['-o', '/tmp/peak-kib', '-f', '%M', process.execPath, '--run', 'build:' + tool],
