@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replicate: [1, 2, 3]
+        replicate: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -89,7 +89,12 @@ jobs:
           ln -s ../../packages/rspack upstream/node_modules/@rspack/core
           ln -s ../../crates/node_binding upstream/node_modules/@rspack/binding
           echo "RELEASE_DIGEST=$(cat upstream/release-digest)" >> "$GITHUB_ENV"
-      - name: Measure all three tools on this runner
+      - name: Install isolated npm releases
+        run: |
+          for version in 2.0.0 2.4.0-beta.0; do
+            npm ci --prefix "scripts/releases/$version" --ignore-scripts --no-audit --no-fund
+          done
+      - name: Measure all five builds on this runner
         env:
           REPLICATE: ${{ matrix.replicate }}
         run: node scripts/paired.mjs

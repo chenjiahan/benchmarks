@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@rspack/cli": "2.4.0-beta.0",
+    "@rspack/core": "2.4.0-beta.0"
+  }
+}
