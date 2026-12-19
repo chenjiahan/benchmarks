@@ -1,7 +1,7 @@
-name: Paired Rspack and Rolldown comparison
+name: Rspack and Rolldown without minification
 on:
   push:
-    branches: [chenjiahan/compare-rspack-8af63a5]
+    branches: [chenjiahan/compare-rspack-8af63a5-no-minify]
 permissions:
   contents: read
 env:

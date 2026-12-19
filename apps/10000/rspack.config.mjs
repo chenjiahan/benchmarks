@@ -17,7 +17,7 @@ export default defineConfig({
 		extensions: [".js", ".jsx"],
 	},
 	optimization: {
-		minimize: true,
+		minimize: false,
 	},
 	module: {
 		rules: [

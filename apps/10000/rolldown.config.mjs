@@ -11,7 +11,7 @@ export default defineConfig({
     },
   },
   output: {
-    minify: true,
+    minify: false,
     sourcemap: true,
     comments: false,
     dir: "dist-rolldown",
