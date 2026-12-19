@@ -1,0 +1,101 @@
+name: Paired Rspack and Rolldown comparison
+on:
+  push:
+    branches: [chenjiahan/compare-rspack-8af63a5]
+permissions:
+  contents: read
+env:
+  RSPACK_SHA: 8af63a506ac35583b5c90e61622933917ce79dc2
+  RELEASE_RUN: '50488785047'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: web-infra-dev/rspack
+          ref: ${{ env.RSPACK_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build CLI and core from the same commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$RSPACK_SHA"
+          manager=$(node -p 'require("./package.json").packageManager')
+          npx --yes "$manager" install --frozen-lockfile
+          npx --yes "$manager" --filter @rspack/core run build
+          npx --yes "$manager" --filter @rspack/cli run build
+      - name: Verify release binary from Rspack Ecosystem Benchmark
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/web-infra-dev/rspack/actions/runs/$RELEASE_RUN"
+          test "$(gh api "$api" --jq .head_sha)" = "$RSPACK_SHA"
+          # Never use the separate -ci profile artifact.
+          for attempt in {1..40}; do
+            digest=$(gh api "$api/artifacts" --jq '.artifacts[] | select(.name == "bindings-x86_64-unknown-linux-gnu") | .digest')
+            if [[ "$digest" == sha256:* ]]; then break; fi
+            sleep 30
+          done
+          test -n "$digest"
+          curl --retry 4 -fsSL "https://nightly.link/web-infra-dev/rspack/actions/runs/$RELEASE_RUN/bindings-x86_64-unknown-linux-gnu.zip" -o "$RUNNER_TEMP/release.zip"
+          echo "${digest#sha256:}  $RUNNER_TEMP/release.zip" | sha256sum -c -
+          unzip -o "$RUNNER_TEMP/release.zip" -d crates/node_binding
+          sha256sum crates/node_binding/rspack.linux-x64-gnu.node
+          echo "$digest" > release-digest
+      - name: Package runtime files for all replicas
+        run: |
+          tar cf runtime.tar release-digest packages/rspack/{package.json,compiled,dist,hot} \
+            packages/rspack-cli/{package.json,compiled,dist,bin} \
+            crates/node_binding/{package.json,binding.js,rspack.linux-x64-gnu.node}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: runtime
+          path: runtime.tar
+          retention-days: 2
+
+  compare:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        replicate: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install locked benchmark and generate dashboard
+        run: |
+          npx --yes "$(node -p 'require("./package.json").packageManager')" install --frozen-lockfile
+          (cd apps/react-dashboard && node --run generate)
+          git diff --exit-code -- pnpm-lock.yaml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: runtime
+      - name: Link main CLI, core and binding
+        run: |
+          mkdir -p upstream/node_modules/@rspack
+          tar xf runtime.tar -C upstream
+          ln -s ../../packages/rspack upstream/node_modules/@rspack/core
+          ln -s ../../crates/node_binding upstream/node_modules/@rspack/binding
+          echo "RELEASE_DIGEST=$(cat upstream/release-digest)" >> "$GITHUB_ENV"
+      - name: Measure all three tools on this runner
+        env:
+          REPLICATE: ${{ matrix.replicate }}
+        run: node scripts/paired.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: samples-${{ matrix.replicate }}
+          path: samples.json
+          if-no-files-found: warn
