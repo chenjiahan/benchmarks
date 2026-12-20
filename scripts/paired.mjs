@@ -9,20 +9,20 @@ import { gzipSync } from 'node:zlib';
 
 const env = process.env;
 const replicate = Number(env.REPLICATE);
+const counting = env.MEASURE_ALLOC === '1';
 const tools = {
-  D: 'Rspack 2.0.0', A: 'Rspack 2.3.7', E: 'Rspack 2.4.0-beta.0 (npm)',
-  B: 'Rspack main 8af63a5', C: 'Rolldown 1.5.1',
+  A: 'Rspack 2.3.7', E: 'Rspack 2.4.0-beta.0 (npm)',
+  B: 'Rspack main 8af63a5', N: 'Rspack main dcb37fa',
 };
 const dirs = {
   A: realpathSync('node_modules/@rspack/cli'),
-  B: realpathSync('upstream/packages/rspack-cli'),
-  D: realpathSync('scripts/releases/2.0.0/node_modules/@rspack/cli'),
+  B: realpathSync('builds/runtime-B/packages/rspack-cli'),
+  N: realpathSync('builds/runtime-N/packages/rspack-cli'),
   E: realpathSync('scripts/releases/2.4.0-beta.0/node_modules/@rspack/cli'),
 };
 const hashes = {};
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
-const versions = { C: json('node_modules/rolldown/package.json').version };
-assert.equal(versions.C, '1.5.1');
+const versions = {};
 for (const [id, dir] of Object.entries(dirs)) {
   const cli = createRequire(dir + '/package.json');
   const core = createRequire(cli.resolve('@rspack/core'));
@@ -30,33 +30,34 @@ for (const [id, dir] of Object.entries(dirs)) {
   versions[id] = json(dir + '/package.json').version;
   assert.equal(cli('@rspack/core/package.json').version, versions[id]);
   assert.equal(core('@rspack/binding/package.json').version, versions[id]);
-  if (id === 'B') {
-    assert.equal(cli.resolve('@rspack/core/package.json'), resolve('upstream/packages/rspack/package.json'));
-    assert.equal(binding, resolve('upstream/crates/node_binding/binding.js'));
+  const root = resolve('builds/runtime-' + id);
+  const fromSource = id === 'B' || id === 'N';
+  if (fromSource) {
+    assert.equal(cli.resolve('@rspack/core/package.json'), resolve(root, 'packages/rspack/package.json'));
+    assert.equal(binding, resolve(root, 'crates/node_binding/binding.js'));
   }
-  const native = id === 'B' ? resolve('upstream/crates/node_binding/rspack.linux-x64-gnu.node')
+  const native = fromSource ? resolve(root, 'crates/node_binding/rspack.linux-x64-gnu.node')
     : createRequire(binding).resolve('@rspack/binding-linux-x64-gnu');
   core('@rspack/binding');
   assert(core.cache[native], 'Expected loaded native binding: ' + native);
   hashes[id] = createHash('sha256').update(readFileSync(native)).digest('hex');
   console.log(id, dir, cli.resolve('@rspack/core'), binding, native);
 }
-assert.deepEqual(versions, { A: '2.3.7', B: '2.4.0-beta.0', C: '1.5.1', D: '2.0.0', E: '2.4.0-beta.0' });
+assert.deepEqual(versions, { A: '2.3.7', B: '2.4.0-beta.0', N: '2.4.0-beta.0', E: '2.4.0-beta.0' });
 assert.equal(new Set(Object.values(hashes)).size, 4);
 const samples = [];
-const data = { replicate, versions, hashes, tools, node: process.version, host: hostname(), kernel: release(),
-  cpu: cpus()[0].model, cores: cpus().length, sha: env.RSPACK_SHA, digest: env.RELEASE_DIGEST, bench: env.GITHUB_SHA, samples };
+const data = { counting, replicate, versions, hashes, tools, node: process.version, host: hostname(), kernel: release(),
+  cpu: cpus()[0].model, cores: cpus().length, digests: ['B','N'].map(id => readFileSync('builds/runtime-' + id + '/release-digest', 'utf8').trim()), bench: env.GITHUB_SHA, samples };
 console.log(data);
-// Williams design for five treatments, including the mirror of each sequence.
-const ids = 'ABCDE';
-const forward = Array.from(ids, (_, i) => [0, 1, 4, 2, 3].map(n => ids[(n + i) % 5]).join(''));
-const orders = [...forward, ...forward.map(s => [...s].reverse().join(''))];
+// Each four-round block balances positions, pairwise order and immediate predecessors.
+const ids = 'AEBN';
+const orders = Array.from(ids, (_, i) => [0, 1, 3, 2].map(n => ids[(n + i) % 4]).join(''));
 for (const x of ids) {
-  for (let i = 0; i < 5; i++) assert.equal(orders.filter(o => o[i] === x).length, 2);
+  for (let i = 0; i < ids.length; i++) assert.equal(orders.filter(o => o[i] === x).length, 1);
   for (const y of ids) {
     if (x === y) continue;
-    assert.equal(orders.filter(o => o.includes(x + y)).length, 2);
-    assert.equal(orders.filter(o => o.indexOf(x) < o.indexOf(y)).length, 5);
+    assert.equal(orders.filter(o => o.includes(x + y)).length, 1);
+    assert.equal(orders.filter(o => o.indexOf(x) < o.indexOf(y)).length, 2);
   }
 }
 const apps = ['10000', 'react-dashboard'];
@@ -82,10 +83,10 @@ function run(app, order, round) {
   const cwd = resolve('apps', app);
   const nm = resolve(cwd, 'node_modules');
   for (const id of order) {
-    const tool = id === 'C' ? 'rolldown' : 'rspack';
+    const tool = 'rspack';
     const dist = resolve(cwd, 'dist-' + tool);
     rmSync(dist, { recursive: true, force: true });
-    if (tool === 'rspack') {
+    {
       // Both the CLI entry point and the config import must use the same version.
       for (const [link, target] of [['@rspack/cli', dirs[id]], ['.bin/rspack', dirs[id] + '/bin/rspack.js']]) {
         rmSync(resolve(nm, link), { force: true });
@@ -96,17 +97,26 @@ function run(app, order, round) {
       assert.equal(pkg.trim(), dirs[id] + '/package.json');
       assert.equal(realpathSync(resolve(nm, '.bin/rspack')), dirs[id] + '/bin/rspack.js');
     }
+    const options = { cwd, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' };
+    if (counting) options.env = { ...env, RSPACK_BINDING: resolve('meters', id + '.node') };
     const start = performance.now();
     const result = spawnSync('/usr/bin/time', ['-o', '/tmp/peak-kib', '-f', '%M', process.execPath, '--run', 'build:' + tool],
-      { cwd, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
+      options);
     const ms = performance.now() - start;
     assert.equal(result.status, 0, result.error?.message || result.stderr);
     const peakKiB = Number(readFileSync('/tmp/peak-kib', 'utf8'));
     assert(peakKiB > 0);
     const output = sizes(dist);
     if (app === 'react-dashboard') assert(output.css && output.chunks >= 60);
-    const sample = { app, round, order, position: order.indexOf(id) + 1, id, ms, peakKiB, output };
-    console.log(app, round, order, id, ms.toFixed(1), peakKiB, output.js);
+    const sample = { app, round, order, position: order.indexOf(id) + 1, id, output };
+    if (counting) {
+      const records = [...result.stderr.matchAll(/RSPACK_ALLOC (\d+) (\d+) (\d+) (\d+)/g)];
+      assert.equal(records.length, 1, result.stderr);
+      const [alloc, zeroed, realloc, bytes] = records[0].slice(1).map(Number);
+      assert(alloc > 100000 && bytes > 1000000);
+      Object.assign(sample, { alloc, zeroed, realloc, bytes, calls: alloc + zeroed + realloc });
+    } else Object.assign(sample, { ms, peakKiB });
+    console.log(app, round, order, id, sample.calls ?? ms.toFixed(1), output.js);
     samples.push(sample);
     writeFileSync('samples.json', JSON.stringify(data, null, 2));
   }
@@ -114,19 +124,22 @@ function run(app, order, round) {
 
 for (const [index, app] of apps.entries()) {
   for (const dir of ['@rspack', '.bin']) mkdirSync(resolve('apps', app, 'node_modules', dir), { recursive: true });
-  const offset = (2 * ((replicate - 1) % 2) + 3 * index) % orders.length;
+  const offset = (replicate - 1 + index) % 4;
   const block = orders.slice(offset).concat(orders.slice(0, offset));
-  const schedule = replicate > 2 ? block.toReversed() : block;
-  run(app, schedule[2], 0);
+  const schedule = counting ? block : [...block, ...block.toReversed(), ...block, ...block.toReversed()];
+  run(app, block[2], 0);
   for (const [i, order] of schedule.entries()) run(app, order, i + 1);
   const rows = samples.filter(s => s.app === app && s.round);
-  let summary = '### ' + app + ' · ' + data.cpu + '\n\n| Tool | Mean ms | Median ms | Mean peak MiB | JS bytes | JS gzip bytes |\n|---|---:|---:|---:|---:|---:|\n';
+  let summary = '### ' + app + ' · ' + data.cpu + '\n\n' +
+    (counting ? '| Version | Mean allocation calls | Mean requested MiB | JS bytes |' :
+      '| Version | Mean ms | Mean peak MiB | JS bytes |') + '\n|---|---:|---:|---:|\n';
   for (const [id, label] of Object.entries(tools)) {
-    const group = rows.filter(s => s.id === id).sort((a,b) => a.ms - b.ms);
-    assert.equal(group.length, 10);
+    const group = rows.filter(s => s.id === id);
+    assert.equal(group.length, schedule.length);
     const avg = key => group.reduce((a,s) => a + s[key], 0) / group.length;
-    const { js, gzip } = group[0].output;
-    summary += '| ' + [label, avg('ms').toFixed(1), ((group[4].ms + group[5].ms) / 2).toFixed(1), (avg('peakKiB') / 1024).toFixed(1), js, gzip].join(' | ') + ' |\n';
+    const metrics = counting ? [Math.round(avg('calls')), (avg('bytes') / 1048576).toFixed(1)] :
+      [avg('ms').toFixed(1), (avg('peakKiB') / 1024).toFixed(1)];
+    summary += '| ' + [label, ...metrics, group[0].output.js].join(' | ') + ' |\n';
   }
   appendFileSync(env.GITHUB_STEP_SUMMARY, summary + '\n');
 }
