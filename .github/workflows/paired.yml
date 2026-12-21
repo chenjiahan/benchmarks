@@ -4,56 +4,27 @@ on:
     branches: [chenjiahan/compare-rspack-f22d76b]
 permissions:
   contents: read
+  actions: read
 jobs:
   meter:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {id: A, sha: '86ddefd140b515f66e9e6db1e0d31b28f12ed6c6'}
-          - {id: E, sha: '12573cc8f536aee304df4deec59f351c34e826a6'}
-          - {id: B, sha: 'dcb37fa6aae4e8d8cc18d9b33de602db2d968106'}
-          - {id: N, sha: 'f22d76bc30d0fb581b049da721f0b3a0b5df168b'}
-    name: Build allocation counter (${{ matrix.id }})
+    # Reuse the counters from this experiment's first build. Both releases
+    # failed to download there before any measurements ran.
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: web-infra-dev/rspack
-          ref: ${{ matrix.sha }}
-          path: source
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Build instrumented Rust binding for counts only
-        working-directory: source
+      - name: Verify counter source and wait for all four artifacts
         env:
-          CARGO_INCREMENTAL: '0'
-          CARGO_PROFILE_CI_OPT_LEVEL: '1'
-          CARGO_PROFILE_CI_LTO: 'off'
-          RUSTFLAGS: '-Zthreads=2 -Zshare-generics=y -Zlocation-detail=none'
+          GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
-          df -h .
-          rustup toolchain install "$(cut -d '"' -f2 <<< "$(grep '^channel' rust-toolchain.toml)")" --profile minimal --component rust-src
-          cargo codegen
-          grep -F 'static GLOBAL: mimalloc::MiMalloc' crates/rspack_allocator/src/lib.rs
-          cp ../scripts/count-alloc.rs crates/rspack_allocator/src/lib.rs
-          cargo build --locked --profile ci -p rspack_node --features plugin,info-level
-          strip -o ../${{ matrix.id }}.node target/ci/librspack_node.so
-          sha256sum ../${{ matrix.id }}.node
-          node -e 'require("../${{ matrix.id }}.node")' 2>&1 | grep RSPACK_ALLOC
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: meter-${{ matrix.id }}
-          path: ${{ matrix.id }}.node
-          retention-days: 2
+          api="repos/$GITHUB_REPOSITORY/actions/runs/50698406222"
+          test "$(gh api "$api" --jq .head_sha)" = 4b82bccd4b35caafc9c9389a367d8f4a3b631f8f
+          for attempt in {1..80}; do
+            names=$(gh api "$api/artifacts" --jq '[.artifacts[] | select(.expired == false) | .name] | sort | join(",")')
+            if [ "$names" = 'meter-A,meter-B,meter-E,meter-N' ]; then exit 0; fi
+            echo "Available counters: $names"
+            sleep 30
+          done
+          exit 1
 
   prepare:
     strategy:
@@ -90,14 +61,10 @@ jobs:
         run: |
           api="repos/web-infra-dev/rspack/actions/runs/$RELEASE_RUN"
           test "$(gh api "$api" --jq .head_sha)" = "$RSPACK_SHA"
-          # Never use the separate -ci profile artifact.
-          for attempt in {1..40}; do
-            digest=$(gh api "$api/artifacts" --jq '.artifacts[] | select(.name == "bindings-x86_64-unknown-linux-gnu") | .digest')
-            if [[ "$digest" == sha256:* ]]; then break; fi
-            sleep 30
-          done
-          test -n "$digest"
-          curl --retry 4 -fsSL "https://nightly.link/web-infra-dev/rspack/actions/runs/$RELEASE_RUN/bindings-x86_64-unknown-linux-gnu.zip" -o "$RUNNER_TEMP/release.zip"
+          meta=$(gh api "$api/artifacts" --jq '.artifacts[] | select(.name == "bindings-x86_64-unknown-linux-gnu" and .expired == false) | [.id,.digest] | @tsv')
+          read -r artifact digest <<< "$meta"
+          test -n "$artifact" && [[ "$digest" == sha256:* ]]
+          gh api "repos/web-infra-dev/rspack/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/release.zip"
           echo "${digest#sha256:}  $RUNNER_TEMP/release.zip" | sha256sum -c -
           unzip -o "$RUNNER_TEMP/release.zip" -d crates/node_binding
           sha256sum crates/node_binding/rspack.linux-x64-gnu.node
@@ -198,6 +165,8 @@ jobs:
         run: npm ci --prefix scripts/releases/2.4.0-beta.0 --ignore-scripts --no-audit --no-fund
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
+          github-token: ${{ github.token }}
+          run-id: 50698406222
           pattern: meter-*
           path: meters
           merge-multiple: true
