@@ -6,7 +6,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   mode: 'production',
-  optimization: { minimize: false },
+  optimization: { minimize: process.env.BENCH_MINIFY !== '0' },
   entry: './src/index.tsx',
   devtool: 'source-map',
   target: 'web',

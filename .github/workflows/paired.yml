@@ -1,91 +1,22 @@
-name: Rspack versions without minification
+name: Rspack minification comparison
 on:
   push:
-    branches: [chenjiahan/compare-rspack-f22d76b]
+    branches: [chenjiahan/compare-rspack-f22d76b-minify]
 permissions:
   contents: read
   actions: read
 jobs:
-  meter:
-    # Reuse the counters from this experiment's first build. Both releases
-    # failed to download there before any measurements ran.
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - name: Verify counter source and wait for all four artifacts
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          api="repos/$GITHUB_REPOSITORY/actions/runs/50698406222"
-          test "$(gh api "$api" --jq .head_sha)" = 4b82bccd4b35caafc9c9389a367d8f4a3b631f8f
-          for attempt in {1..80}; do
-            names=$(gh api "$api/artifacts" --jq '[.artifacts[] | select(.expired == false) | .name] | sort | join(",")')
-            if [ "$names" = 'meter-A,meter-B,meter-E,meter-N' ]; then exit 0; fi
-            echo "Available counters: $names"
-            sleep 30
-          done
-          exit 1
-
-  prepare:
+  compare:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {id: B, sha: 'dcb37fa6aae4e8d8cc18d9b33de602db2d968106', run: '50603765131'}
-          - {id: N, sha: 'f22d76bc30d0fb581b049da721f0b3a0b5df168b', run: '50650938931'}
-    env:
-      RSPACK_SHA: ${{ matrix.sha }}
-      RELEASE_RUN: ${{ matrix.run }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: web-infra-dev/rspack
-          ref: ${{ env.RSPACK_SHA }}
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Build CLI and core from the same commit
-        run: |
-          test "$(git rev-parse HEAD)" = "$RSPACK_SHA"
-          manager=$(node -p 'require("./package.json").packageManager')
-          npx --yes "$manager" install --frozen-lockfile
-          npx --yes "$manager" --filter @rspack/core run build
-          npx --yes "$manager" --filter @rspack/cli run build
-      - name: Verify release binary from Rspack Ecosystem Benchmark
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          api="repos/web-infra-dev/rspack/actions/runs/$RELEASE_RUN"
-          test "$(gh api "$api" --jq .head_sha)" = "$RSPACK_SHA"
-          meta=$(gh api "$api/artifacts" --jq '.artifacts[] | select(.name == "bindings-x86_64-unknown-linux-gnu" and .expired == false) | [.id,.digest] | @tsv')
-          read -r artifact digest <<< "$meta"
-          test -n "$artifact" && [[ "$digest" == sha256:* ]]
-          gh api "repos/web-infra-dev/rspack/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/release.zip"
-          echo "${digest#sha256:}  $RUNNER_TEMP/release.zip" | sha256sum -c -
-          unzip -o "$RUNNER_TEMP/release.zip" -d crates/node_binding
-          sha256sum crates/node_binding/rspack.linux-x64-gnu.node
-          echo "$digest" > release-digest
-      - name: Package runtime files for all replicas
-        run: |
-          tar cf runtime.tar release-digest packages/rspack/{package.json,compiled,dist,hot} \
-            packages/rspack-cli/{package.json,compiled,dist,bin} \
-            crates/node_binding/{package.json,binding.js,rspack.linux-x64-gnu.node}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: runtime-${{ matrix.id }}
-          path: runtime.tar
-          retention-days: 2
-
-  compare:
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        replicate: [1, 2, 3, 4]
+          - {mode: samples, replicate: 1}
+          - {mode: samples, replicate: 2}
+          - {mode: samples, replicate: 3}
+          - {mode: samples, replicate: 4}
+          - {mode: counts, replicate: 1}
+          - {mode: counts, replicate: 2}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -101,83 +32,37 @@ jobs:
           npx --yes "$(node -p 'require("./package.json").packageManager')" install --frozen-lockfile
           (cd apps/react-dashboard && node --run generate)
           git diff --exit-code -- pnpm-lock.yaml
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: runtime-*
-          path: builds
-      - name: Link each CLI to its own core and binding
-        run: |
-          for id in B N; do
-            root=builds/runtime-$id
-            mkdir -p "$root/node_modules/@rspack"
-            tar xf "$root/runtime.tar" -C "$root"
-            ln -s ../../packages/rspack "$root/node_modules/@rspack/core"
-            ln -s ../../crates/node_binding "$root/node_modules/@rspack/binding"
-          done
-      - name: Install isolated npm beta
-        run: npm ci --prefix scripts/releases/2.4.0-beta.0 --ignore-scripts --no-audit --no-fund
-      - name: Time all four release builds on this runner
-        env:
-          REPLICATE: ${{ matrix.replicate }}
-        run: node scripts/paired.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: samples-${{ matrix.replicate }}
-          path: samples.json
-          if-no-files-found: warn
-
-  allocations:
-    needs: [prepare, meter]
-    strategy:
-      fail-fast: false
-      matrix:
-        replicate: [1, 2]
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Install locked benchmark and generate dashboard
-        run: |
-          npx --yes "$(node -p 'require("./package.json").packageManager')" install --frozen-lockfile
-          (cd apps/react-dashboard && node --run generate)
-          git diff --exit-code -- pnpm-lock.yaml
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          pattern: runtime-*
-          path: builds
-      - name: Link each CLI to its own core and binding
-        run: |
-          for id in B N; do
-            root=builds/runtime-$id
-            mkdir -p "$root/node_modules/@rspack"
-            tar xf "$root/runtime.tar" -C "$root"
-            ln -s ../../packages/rspack "$root/node_modules/@rspack/core"
-            ln -s ../../crates/node_binding "$root/node_modules/@rspack/binding"
-          done
-      - name: Install isolated npm beta
-        run: npm ci --prefix scripts/releases/2.4.0-beta.0 --ignore-scripts --no-audit --no-fund
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
+          run-id: 50698647940
+          name: runtime-N
+          path: builds/runtime-N
+      - name: Link f22d76b CLI to its own core and binding
+        working-directory: builds/runtime-N
+        run: |
+          mkdir -p node_modules/@rspack
+          tar xf runtime.tar
+          ln -s ../../packages/rspack node_modules/@rspack/core
+          ln -s ../../crates/node_binding node_modules/@rspack/binding
+      - name: Install isolated npm beta
+        run: npm ci --prefix scripts/releases/2.4.0-beta.0 --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.mode == 'counts'
+        with:
+          github-token: ${{ github.token }}
           run-id: 50698406222
-          pattern: meter-*
+          pattern: 'meter-[AEN]'
           path: meters
           merge-multiple: true
-      - name: Count allocations in separate processes
+      - name: Compare all three versions with and without minification
         env:
           REPLICATE: ${{ matrix.replicate }}
-          MEASURE_ALLOC: '1'
+          MEASURE_ALLOC: ${{ matrix.mode == 'counts' && '1' || '0' }}
         run: node scripts/paired.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: counts-${{ matrix.replicate }}
+          name: ${{ matrix.mode }}-${{ matrix.replicate }}
           path: samples.json
           if-no-files-found: warn
