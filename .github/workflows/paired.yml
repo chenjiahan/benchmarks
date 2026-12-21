@@ -1,7 +1,7 @@
 name: Rspack versions without minification
 on:
   push:
-    branches: [chenjiahan/compare-rspack-dcb37fa]
+    branches: [chenjiahan/compare-rspack-f22d76b]
 permissions:
   contents: read
 jobs:
@@ -12,8 +12,8 @@ jobs:
         include:
           - {id: A, sha: '86ddefd140b515f66e9e6db1e0d31b28f12ed6c6'}
           - {id: E, sha: '12573cc8f536aee304df4deec59f351c34e826a6'}
-          - {id: B, sha: '8af63a506ac35583b5c90e61622933917ce79dc2'}
-          - {id: N, sha: 'dcb37fa6aae4e8d8cc18d9b33de602db2d968106'}
+          - {id: B, sha: 'dcb37fa6aae4e8d8cc18d9b33de602db2d968106'}
+          - {id: N, sha: 'f22d76bc30d0fb581b049da721f0b3a0b5df168b'}
     name: Build allocation counter (${{ matrix.id }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -60,8 +60,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {id: B, sha: '8af63a506ac35583b5c90e61622933917ce79dc2', run: '50488785047'}
-          - {id: N, sha: 'dcb37fa6aae4e8d8cc18d9b33de602db2d968106', run: '50603765131'}
+          - {id: B, sha: 'dcb37fa6aae4e8d8cc18d9b33de602db2d968106', run: '50603765131'}
+          - {id: N, sha: 'f22d76bc30d0fb581b049da721f0b3a0b5df168b', run: '50650938931'}
     env:
       RSPACK_SHA: ${{ matrix.sha }}
       RELEASE_RUN: ${{ matrix.run }}
