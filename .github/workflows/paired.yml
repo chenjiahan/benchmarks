@@ -1,12 +1,12 @@
 name: Rspack minification comparison
 on:
   push:
-    branches: [chenjiahan/compare-rspack-0fb7e2a-minify]
+    branches: [chenjiahan/compare-rspack-bacf63b-minify]
 permissions:
   contents: read
   actions: read
 env:
-  LATEST: 0fb7e2ade0f0aa6dfdb594914e1f5ce79cceb699
+  LATEST: bacf63bf3f69f0a8791c3fe2cdeb7b6dbf77eb5b
 jobs:
   meter:
     name: Build allocation counter (T)
@@ -52,7 +52,7 @@ jobs:
 
   prepare:
     env:
-      RELEASE_RUN: '50785848218'
+      RELEASE_RUN: '50789167413'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
