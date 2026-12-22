@@ -14,8 +14,8 @@ static BYTES: [A; 5] = [const { A::new(0) }; 5];
 
 unsafe extern "C" {
     fn dprintf(fd:i32,fmt:*const std::ffi::c_char,...)->i32;
-    fn open(path:*const std::ffi::c_char,flags:i32)->i32;
-    fn read(fd:i32,buf:*mut u8,len:usize)->isize;
+    fn open(path:*const std::ffi::c_char,flags:i32,...)->i32;
+    fn read(fd:i32,buf:*mut std::ffi::c_void,len:usize)->isize;
     fn close(fd:i32)->i32;
 }
 fn rss()->usize {
@@ -23,7 +23,7 @@ fn rss()->usize {
     unsafe {
         let fd=open(c"/proc/self/statm".as_ptr(),0);
         if fd<0 {return 0}
-        let n=read(fd,buf.as_mut_ptr(),buf.len());
+        let n=read(fd,buf.as_mut_ptr().cast(),buf.len());
         close(fd);
         if n<=0 {return 0}
     }
