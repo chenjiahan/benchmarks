@@ -12,7 +12,7 @@ const replicate = Number(env.REPLICATE);
 const counting = env.MEASURE_ALLOC === '1';
 const tools = {
   D: 'Rspack 2.0.0', E: 'Rspack 2.3.0', A: 'Rspack 2.3.7',
-  T: 'Rspack main 3d54d26', R: 'Rolldown 1.5.1',
+  T: 'Rspack main 0c6ad4c', R: 'Rolldown 1.5.1',
 };
 const dirs = {
   D: realpathSync('scripts/releases/2.0.0/node_modules/@rspack/cli'),

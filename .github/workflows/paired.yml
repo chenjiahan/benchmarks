@@ -1,24 +1,15 @@
 name: Minified Rspack and Rolldown comparison
 on:
   push:
-    branches: [chenjiahan/compare-rspack-3d54d26-rolldown]
+    branches: [chenjiahan/compare-rspack-0c6ad4c-rolldown]
 permissions:
   contents: read
   actions: read
 env:
-  LATEST: 3d54d26a3b86130440f0f5f3663943eeb2056c11
+  LATEST: 0c6ad4cb853de49a8b02dca66d1767d01f8a0394
 jobs:
   meter:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {id: D, repo: web-infra-dev/rspack, sha: '0d18db53834dd37f25b660059379c212cd70786a'}
-          - {id: E, repo: web-infra-dev/rspack, sha: 'ca0d75f5444f182acd571968395a3ac1aaff894c'}
-          - {id: A, repo: web-infra-dev/rspack, sha: '86ddefd140b515f66e9e6db1e0d31b28f12ed6c6'}
-          - {id: T, repo: web-infra-dev/rspack, sha: '3d54d26a3b86130440f0f5f3663943eeb2056c11'}
-          - {id: R, repo: rolldown/rolldown, sha: 'c2591e1ce0bcc1ec828fbdbbba338429e0c7b2c7'}
-    name: Build allocation counter (${{ matrix.id }})
+    name: Build allocation counter (T)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -27,8 +18,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: ${{ matrix.repo }}
-          ref: ${{ matrix.sha }}
+          repository: web-infra-dev/rspack
+          ref: ${{ env.LATEST }}
           path: source
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -41,39 +32,28 @@ jobs:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_CI_OPT_LEVEL: '1'
           CARGO_PROFILE_CI_LTO: 'off'
-          ID: ${{ matrix.id }}
+          ID: T
         run: |
-          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+          test "$(git rev-parse HEAD)" = "${{ env.LATEST }}"
           df -h .
           rustup toolchain install "$(cut -d '"' -f2 <<< "$(grep '^channel' rust-toolchain.toml)")" --profile minimal --component rust-src
-          if [[ "$ID" == R ]]; then
-            src=crates/rolldown_binding/src
-            grep -F 'static ALLOC: mimalloc_safe::MiMalloc' "$src/lib.rs"
-            sed -i '/^#\[cfg(all(use_mimalloc, not(feature = "tracking_allocator")))/,/^static ALLOC: mimalloc_safe::MiMalloc/c mod bench_meter;' "$src/lib.rs"
-            grep -F 'mod bench_meter;' "$src/lib.rs"
-            sed 's/use mimalloc::/use mimalloc_safe::/' ../scripts/count-alloc.rs > "$src/bench_meter.rs"
-            CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-              cargo build --locked --release -p rolldown_binding
-            strip -o ../R.node target/release/librolldown_binding.so
-          else
-            export RUSTFLAGS='-Zthreads=2 -Zshare-generics=y -Zlocation-detail=none'
-            cargo codegen
-            grep -F 'static GLOBAL: mimalloc::MiMalloc' crates/rspack_allocator/src/lib.rs
-            cp ../scripts/count-alloc.rs crates/rspack_allocator/src/lib.rs
-            cargo build --locked --profile ci -p rspack_node --features plugin,info-level
-            strip -o "../$ID.node" target/ci/librspack_node.so
-          fi
+          export RUSTFLAGS='-Zthreads=2 -Zshare-generics=y -Zlocation-detail=none'
+          cargo codegen
+          grep -F 'static GLOBAL: mimalloc::MiMalloc' crates/rspack_allocator/src/lib.rs
+          cp ../scripts/count-alloc.rs crates/rspack_allocator/src/lib.rs
+          cargo build --locked --profile ci -p rspack_node --features plugin,info-level
+          strip -o "../$ID.node" target/ci/librspack_node.so
           sha256sum "../$ID.node"
           node -e 'require("../" + process.env.ID + ".node")' 2>&1 | grep RSPACK_ALLOC
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: meter-${{ matrix.id }}
-          path: ${{ matrix.id }}.node
+          name: meter-T
+          path: T.node
           retention-days: 2
 
   prepare:
     env:
-      RELEASE_RUN: '50956151082'
+      RELEASE_RUN: '50958079985'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -166,9 +146,16 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: matrix.mode == 'counts'
         with:
-          pattern: meter-*
+          github-token: ${{ github.token }}
+          run-id: 50957385217
+          pattern: 'meter-[DAER]'
           path: meters
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.mode == 'counts'
+        with:
+          name: meter-T
+          path: meters
       - name: Compare five versions with JS and CSS minification
         env:
           REPLICATE: ${{ matrix.replicate }}
