@@ -1,15 +1,24 @@
-name: Rspack minification comparison
+name: Minified Rspack and Rolldown comparison
 on:
   push:
-    branches: [chenjiahan/compare-rspack-bacf63b-minify]
+    branches: [chenjiahan/compare-rspack-3d54d26-rolldown]
 permissions:
   contents: read
   actions: read
 env:
-  LATEST: bacf63bf3f69f0a8791c3fe2cdeb7b6dbf77eb5b
+  LATEST: 3d54d26a3b86130440f0f5f3663943eeb2056c11
 jobs:
   meter:
-    name: Build allocation counter (T)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: D, repo: web-infra-dev/rspack, sha: '0d18db53834dd37f25b660059379c212cd70786a'}
+          - {id: E, repo: web-infra-dev/rspack, sha: 'ca0d75f5444f182acd571968395a3ac1aaff894c'}
+          - {id: A, repo: web-infra-dev/rspack, sha: '86ddefd140b515f66e9e6db1e0d31b28f12ed6c6'}
+          - {id: T, repo: web-infra-dev/rspack, sha: '3d54d26a3b86130440f0f5f3663943eeb2056c11'}
+          - {id: R, repo: rolldown/rolldown, sha: 'c2591e1ce0bcc1ec828fbdbbba338429e0c7b2c7'}
+    name: Build allocation counter (${{ matrix.id }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -18,8 +27,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: web-infra-dev/rspack
-          ref: ${{ env.LATEST }}
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.sha }}
           path: source
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -32,27 +41,39 @@ jobs:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_CI_OPT_LEVEL: '1'
           CARGO_PROFILE_CI_LTO: 'off'
-          RUSTFLAGS: '-Zthreads=2 -Zshare-generics=y -Zlocation-detail=none'
+          ID: ${{ matrix.id }}
         run: |
-          test "$(git rev-parse HEAD)" = "${{ env.LATEST }}"
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
           df -h .
           rustup toolchain install "$(cut -d '"' -f2 <<< "$(grep '^channel' rust-toolchain.toml)")" --profile minimal --component rust-src
-          cargo codegen
-          grep -F 'static GLOBAL: mimalloc::MiMalloc' crates/rspack_allocator/src/lib.rs
-          cp ../scripts/count-alloc.rs crates/rspack_allocator/src/lib.rs
-          cargo build --locked --profile ci -p rspack_node --features plugin,info-level
-          strip -o ../T.node target/ci/librspack_node.so
-          sha256sum ../T.node
-          node -e 'require("../T.node")' 2>&1 | grep RSPACK_ALLOC
+          if [[ "$ID" == R ]]; then
+            src=crates/rolldown_binding/src
+            grep -F 'static ALLOC: mimalloc_safe::MiMalloc' "$src/lib.rs"
+            sed -i '/^#\[cfg(all(use_mimalloc, not(feature = "tracking_allocator")))/,/^static ALLOC: mimalloc_safe::MiMalloc/c mod bench_meter;' "$src/lib.rs"
+            grep -F 'mod bench_meter;' "$src/lib.rs"
+            sed 's/use mimalloc::/use mimalloc_safe::/' ../scripts/count-alloc.rs > "$src/bench_meter.rs"
+            CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+              cargo build --locked --release -p rolldown_binding
+            strip -o ../R.node target/release/librolldown_binding.so
+          else
+            export RUSTFLAGS='-Zthreads=2 -Zshare-generics=y -Zlocation-detail=none'
+            cargo codegen
+            grep -F 'static GLOBAL: mimalloc::MiMalloc' crates/rspack_allocator/src/lib.rs
+            cp ../scripts/count-alloc.rs crates/rspack_allocator/src/lib.rs
+            cargo build --locked --profile ci -p rspack_node --features plugin,info-level
+            strip -o "../$ID.node" target/ci/librspack_node.so
+          fi
+          sha256sum "../$ID.node"
+          node -e 'require("../" + process.env.ID + ".node")' 2>&1 | grep RSPACK_ALLOC
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: meter-T
-          path: T.node
+          name: meter-${{ matrix.id }}
+          path: ${{ matrix.id }}.node
           retention-days: 2
 
   prepare:
     env:
-      RELEASE_RUN: '50789167413'
+      RELEASE_RUN: '50956151082'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -113,7 +134,7 @@ jobs:
           - {mode: samples, replicate: 4}
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    steps:
+    steps: &measure
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -128,38 +149,26 @@ jobs:
           git diff --exit-code -- pnpm-lock.yaml
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          github-token: ${{ github.token }}
-          run-id: 50698647940
-          pattern: runtime-*
-          path: builds
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
           name: runtime-T
           path: builds/runtime-T
-      - name: Link each CLI to its own core and binding
+      - name: Link the main CLI to its own core and binding
         run: |
-          for id in B N T; do
-            root=builds/runtime-$id
-            mkdir -p "$root/node_modules/@rspack"
-            tar xf "$root/runtime.tar" -C "$root"
-            ln -s ../../packages/rspack "$root/node_modules/@rspack/core"
-            ln -s ../../crates/node_binding "$root/node_modules/@rspack/binding"
+          root=builds/runtime-T
+          mkdir -p "$root/node_modules/@rspack"
+          tar xf "$root/runtime.tar" -C "$root"
+          ln -s ../../packages/rspack "$root/node_modules/@rspack/core"
+          ln -s ../../crates/node_binding "$root/node_modules/@rspack/binding"
+      - name: Install isolated npm versions
+        run: |
+          for version in 2.0.0 2.3.0; do
+            npm ci --prefix "scripts/releases/$version" --ignore-scripts --no-audit --no-fund
           done
-      - name: Install isolated npm beta
-        run: npm ci --prefix scripts/releases/2.4.0-beta.0 --ignore-scripts --no-audit --no-fund
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: matrix.mode == 'counts'
         with:
-          github-token: ${{ github.token }}
-          run-id: 50698406222
-          pattern: 'meter-[ABEN]'
+          pattern: meter-*
           path: meters
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: matrix.mode == 'counts'
-        with:
-          name: meter-T
-          path: meters
       - name: Compare five versions with JS and CSS minification
         env:
           REPLICATE: ${{ matrix.replicate }}
@@ -182,61 +191,4 @@ jobs:
           - {mode: counts, replicate: 2}
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Install locked benchmark and generate dashboard
-        run: |
-          npx --yes "$(node -p 'require("./package.json").packageManager')" install --frozen-lockfile
-          (cd apps/react-dashboard && node --run generate)
-          git diff --exit-code -- pnpm-lock.yaml
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50698647940
-          pattern: runtime-*
-          path: builds
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: runtime-T
-          path: builds/runtime-T
-      - name: Link each CLI to its own core and binding
-        run: |
-          for id in B N T; do
-            root=builds/runtime-$id
-            mkdir -p "$root/node_modules/@rspack"
-            tar xf "$root/runtime.tar" -C "$root"
-            ln -s ../../packages/rspack "$root/node_modules/@rspack/core"
-            ln -s ../../crates/node_binding "$root/node_modules/@rspack/binding"
-          done
-      - name: Install isolated npm beta
-        run: npm ci --prefix scripts/releases/2.4.0-beta.0 --ignore-scripts --no-audit --no-fund
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: matrix.mode == 'counts'
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50698406222
-          pattern: 'meter-[ABEN]'
-          path: meters
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: matrix.mode == 'counts'
-        with:
-          name: meter-T
-          path: meters
-      - name: Compare five versions with JS and CSS minification
-        env:
-          REPLICATE: ${{ matrix.replicate }}
-          MEASURE_ALLOC: ${{ matrix.mode == 'counts' && '1' || '0' }}
-        run: node scripts/paired.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: ${{ matrix.mode }}-${{ matrix.replicate }}
-          path: samples.json
-          if-no-files-found: warn
+    steps: *measure

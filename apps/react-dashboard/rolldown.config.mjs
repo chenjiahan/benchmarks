@@ -23,7 +23,7 @@ function dashboardStyles() {
           filename,
           code,
           cssModules: isModule(id),
-          minify: false,
+          minify: true,
         });
         stylesheets.set(filename, result.code.toString());
 
@@ -94,6 +94,6 @@ export default defineConfig({
     chunkFileNames: 'assets/[name]-[hash].js',
     assetFileNames: 'assets/[name]-[hash][extname]',
     sourcemap: true,
-    minify: false,
+    minify: true,
   },
 });

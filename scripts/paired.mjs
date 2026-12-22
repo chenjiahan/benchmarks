@@ -11,19 +11,21 @@ const env = process.env;
 const replicate = Number(env.REPLICATE);
 const counting = env.MEASURE_ALLOC === '1';
 const tools = {
-  A: 'Rspack 2.3.7', E: 'Rspack 2.4.0-beta.0 (npm)',
-  B: 'Rspack main dcb37fa', N: 'Rspack main f22d76b', T: 'Rspack main bacf63b',
+  D: 'Rspack 2.0.0', E: 'Rspack 2.3.0', A: 'Rspack 2.3.7',
+  T: 'Rspack main 3d54d26', R: 'Rolldown 1.5.1',
 };
 const dirs = {
+  D: realpathSync('scripts/releases/2.0.0/node_modules/@rspack/cli'),
+  E: realpathSync('scripts/releases/2.3.0/node_modules/@rspack/cli'),
   A: realpathSync('node_modules/@rspack/cli'),
-  B: realpathSync('builds/runtime-B/packages/rspack-cli'),
   T: realpathSync('builds/runtime-T/packages/rspack-cli'),
-  N: realpathSync('builds/runtime-N/packages/rspack-cli'),
-  E: realpathSync('scripts/releases/2.4.0-beta.0/node_modules/@rspack/cli'),
 };
-const hashes = {};
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
-const versions = {};
+const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+const rolldown = createRequire(realpathSync('node_modules/rolldown/package.json'));
+const versions = { R: json('node_modules/rolldown/package.json').version };
+assert.equal(rolldown('@rolldown/binding-linux-x64-gnu/package.json').version, versions.R);
+const hashes = { R: hash(rolldown.resolve('@rolldown/binding-linux-x64-gnu')) };
 for (const [id, dir] of Object.entries(dirs)) {
   const cli = createRequire(dir + '/package.json');
   const core = createRequire(cli.resolve('@rspack/core'));
@@ -32,7 +34,7 @@ for (const [id, dir] of Object.entries(dirs)) {
   assert.equal(cli('@rspack/core/package.json').version, versions[id]);
   assert.equal(core('@rspack/binding/package.json').version, versions[id]);
   const root = resolve('builds/runtime-' + id);
-  const fromSource = 'BNT'.includes(id);
+  const fromSource = id === 'T';
   if (fromSource) {
     assert.equal(cli.resolve('@rspack/core/package.json'), resolve(root, 'packages/rspack/package.json'));
     assert.equal(binding, resolve(root, 'crates/node_binding/binding.js'));
@@ -41,40 +43,25 @@ for (const [id, dir] of Object.entries(dirs)) {
     : createRequire(binding).resolve('@rspack/binding-linux-x64-gnu');
   core('@rspack/binding');
   assert(core.cache[native], 'Expected loaded native binding: ' + native);
-  hashes[id] = createHash('sha256').update(readFileSync(native)).digest('hex');
+  hashes[id] = hash(native);
   console.log(id, dir, cli.resolve('@rspack/core'), binding, native);
 }
-assert.deepEqual(versions, { A: '2.3.7', B: '2.4.0-beta.0', T: '2.4.0-beta.0', N: '2.4.0-beta.0', E: '2.4.0-beta.0' });
-// Use the exact release and instrumented binaries from the unminified comparison.
+assert.deepEqual(versions, { D: '2.0.0', E: '2.3.0', A: '2.3.7', T: '2.4.0-beta.0', R: '1.5.1' });
 assert.equal(new Set(Object.values(hashes)).size, 5);
-const { T: latest, ...prior } = hashes;
-assert.deepEqual(prior, {
-  B: 'a7b93959dd6e5b07584d5f37c515e5f023c32d241fc7a59fb3ca380341572853',
-  A: '3e49b959312f628b250075c847e6acc00fa2e05e9464a0cbdf746743803a5090',
-  E: '77dae98935d36f0733cc2b500c0935326792d8668fd76a3587e10f2ae3b4275c',
-  N: 'ef9fff3958bff65956545e2dce03024bb83072923561cdf99a99b32433fb63d3',
-});
 const meterHashes = {};
 if (counting) {
   for (const id of Object.keys(tools)) {
-    meterHashes[id] = createHash('sha256').update(readFileSync('meters/' + id + '.node')).digest('hex');
+    meterHashes[id] = hash('meters/' + id + '.node');
+    assert.notEqual(meterHashes[id], hashes[id]);
   }
   assert.equal(new Set(Object.values(meterHashes)).size, 5);
-  const { T: latestMeter, ...priorMeters } = meterHashes;
-  assert.notEqual(latestMeter, latest);
-  assert.deepEqual(priorMeters, {
-    B: '828e6049ea6b6b6d4f7070d89cc365a6cbeba79f1ce0d18278ddb8cfce3cd7e9',
-    A: 'a6bb671608119ca4046e231e0aa953f9a6f5e0425b87f3c78a48308127838e1f',
-    E: '0e2610a828922f40ccc18a2acc8ff687cea4eec4ade2510b4e9ec1b30a724f91',
-    N: 'd68473ba4cb188888300aa6976feed594b36c7a8d3f2e538ec6a1c6a595b19ae',
-  });
 }
 const samples = [];
 const data = { counting, replicate, versions, hashes, meterHashes, tools, node: process.version, host: hostname(), kernel: release(),
-  cpu: cpus()[0].model, cores: cpus().length, digests: ['B','N','T'].map(id => readFileSync('builds/runtime-' + id + '/release-digest', 'utf8').trim()), bench: env.GITHUB_SHA, samples };
+  cpu: cpus()[0].model, cores: cpus().length, sha: env.LATEST, digest: readFileSync('builds/runtime-T/release-digest', 'utf8').trim(), bench: env.GITHUB_SHA, samples };
 console.log(data);
 // Williams design for the five minified builds.
-const ids = 'AEBNT';
+const ids = 'DEATR';
 const forward = Array.from(ids, (_, i) => [0, 1, 4, 2, 3].map(n => ids[(n + i) % 5]).join(''));
 const orders = [...forward, ...forward.map(s => [...s].reverse().join(''))];
 for (const x of ids) {
@@ -109,10 +96,10 @@ function run(app, order, round) {
   const nm = resolve(cwd, 'node_modules');
   for (const id of order) {
     const minify = true;
-    const tool = 'rspack';
+    const tool = id === 'R' ? 'rolldown' : 'rspack';
     const dist = resolve(cwd, 'dist-' + tool);
     rmSync(dist, { recursive: true, force: true });
-    {
+    if (tool === 'rspack') {
       // Both the CLI entry point and the config import must use the same version.
       for (const [link, target] of [['@rspack/cli', dirs[id]], ['.bin/rspack', dirs[id] + '/bin/rspack.js']]) {
         rmSync(resolve(nm, link), { force: true });
@@ -125,7 +112,10 @@ function run(app, order, round) {
     }
     const options = { cwd, stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' };
     options.env = { ...env, BENCH_MINIFY: '1' };
-    if (counting) options.env.RSPACK_BINDING = resolve('meters', id + '.node');
+    if (counting) {
+      const key = id === 'R' ? 'NAPI_RS_NATIVE_LIBRARY_PATH' : 'RSPACK_BINDING';
+      options.env[key] = resolve('meters', id + '.node');
+    }
     const start = performance.now();
     const result = spawnSync('/usr/bin/time', ['-o', '/tmp/peak-kib', '-f', '%M', process.execPath, '--run', 'build:' + tool],
       options);
