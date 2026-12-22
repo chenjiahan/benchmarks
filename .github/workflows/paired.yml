@@ -1,7 +1,7 @@
-name: Minified Rspack and Rolldown comparison
+name: Dashboard allocation lifetimes and RSS
 on:
   push:
-    branches: [chenjiahan/compare-rspack-0c6ad4c-rolldown]
+    branches: [chenjiahan/dashboard-memory-profile]
 permissions:
   contents: read
   actions: read
@@ -9,7 +9,13 @@ env:
   LATEST: 0c6ad4cb853de49a8b02dca66d1767d01f8a0394
 jobs:
   meter:
-    name: Build allocation counter (T)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: T, repo: web-infra-dev/rspack, sha: '0c6ad4cb853de49a8b02dca66d1767d01f8a0394'}
+          - {id: R, repo: rolldown/rolldown, sha: 'c2591e1ce0bcc1ec828fbdbbba338429e0c7b2c7'}
+    name: Build allocation counter (${{ matrix.id }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -18,8 +24,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: web-infra-dev/rspack
-          ref: ${{ env.LATEST }}
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.sha }}
           path: source
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -32,86 +38,44 @@ jobs:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_CI_OPT_LEVEL: '1'
           CARGO_PROFILE_CI_LTO: 'off'
-          ID: T
+          ID: ${{ matrix.id }}
         run: |
-          test "$(git rev-parse HEAD)" = "${{ env.LATEST }}"
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
           df -h .
           rustup toolchain install "$(cut -d '"' -f2 <<< "$(grep '^channel' rust-toolchain.toml)")" --profile minimal --component rust-src
-          export RUSTFLAGS='-Zthreads=2 -Zshare-generics=y -Zlocation-detail=none'
-          cargo codegen
-          grep -F 'static GLOBAL: mimalloc::MiMalloc' crates/rspack_allocator/src/lib.rs
-          cp ../scripts/count-alloc.rs crates/rspack_allocator/src/lib.rs
-          cargo build --locked --profile ci -p rspack_node --features plugin,info-level
-          strip -o "../$ID.node" target/ci/librspack_node.so
+          if [[ "$ID" == R ]]; then
+            python3 ../scripts/rd-stages.py
+            src=crates/rolldown_binding/src
+            grep -F 'static ALLOC: mimalloc_safe::MiMalloc' "$src/lib.rs"
+            sed -i '/^#\[cfg(all(use_mimalloc, not(feature = "tracking_allocator")))/,/^static ALLOC: mimalloc_safe::MiMalloc/c mod bench_meter;' "$src/lib.rs"
+            grep -F 'mod bench_meter;' "$src/lib.rs"
+            sed 's/use mimalloc::/use mimalloc_safe::/' ../scripts/live.rs > "$src/bench_meter.rs"
+            CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+              cargo build --locked --release -p rolldown_binding
+            strip -o ../R.node target/release/librolldown_binding.so
+          else
+            export RUSTFLAGS='-Zthreads=2 -Zshare-generics=y -Zlocation-detail=none'
+            cargo codegen
+            grep -F 'static GLOBAL: mimalloc::MiMalloc' crates/rspack_allocator/src/lib.rs
+            cp ../scripts/live.rs crates/rspack_allocator/src/lib.rs
+            cargo build --locked --profile ci -p rspack_node --features plugin,info-level
+            strip -o "../$ID.node" target/ci/librspack_node.so
+          fi
           sha256sum "../$ID.node"
-          node -e 'require("../" + process.env.ID + ".node")' 2>&1 | grep RSPACK_ALLOC
+          node -e 'require("../" + process.env.ID + ".node")' 2>&1 | grep BUCKET
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: meter-T
-          path: T.node
-          retention-days: 2
-
-  prepare:
-    env:
-      RELEASE_RUN: '50958079985'
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: web-infra-dev/rspack
-          ref: ${{ env.LATEST }}
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Build CLI and core from the same commit
-        run: |
-          test "$(git rev-parse HEAD)" = "$LATEST"
-          manager=$(node -p 'require("./package.json").packageManager')
-          npx --yes "$manager" install --frozen-lockfile
-          npx --yes "$manager" --filter @rspack/core run build
-          npx --yes "$manager" --filter @rspack/cli run build
-      - name: Verify release binary from Rspack Ecosystem Benchmark
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          api="repos/web-infra-dev/rspack/actions/runs/$RELEASE_RUN"
-          test "$(gh api "$api" --jq .head_sha)" = "$LATEST"
-          for attempt in {1..45}; do
-            meta=$(gh api "$api/artifacts" --jq '.artifacts[] | select(.name == "bindings-x86_64-unknown-linux-gnu" and .expired == false) | [.id,.digest] | @tsv')
-            if [[ -n "$meta" ]]; then break; fi
-            sleep 30
-          done
-          read -r artifact digest <<< "$meta"
-          test -n "$artifact" && [[ "$digest" == sha256:* ]]
-          gh api "repos/web-infra-dev/rspack/actions/artifacts/$artifact/zip" > "$RUNNER_TEMP/release.zip"
-          echo "${digest#sha256:}  $RUNNER_TEMP/release.zip" | sha256sum -c -
-          unzip -o "$RUNNER_TEMP/release.zip" -d crates/node_binding
-          sha256sum crates/node_binding/rspack.linux-x64-gnu.node
-          echo "$digest" > release-digest
-      - name: Package runtime files for all replicas
-        run: |
-          tar cf runtime.tar release-digest packages/rspack/{package.json,compiled,dist,hot} \
-            packages/rspack-cli/{package.json,compiled,dist,bin} \
-            crates/node_binding/{package.json,binding.js,rspack.linux-x64-gnu.node}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: runtime-T
-          path: runtime.tar
+          name: meter-${{ matrix.id }}
+          path: ${{ matrix.id }}.node
           retention-days: 2
 
   compare:
-    needs: prepare
     strategy:
-      fail-fast: false
       matrix:
-        include:
-          - {mode: samples, replicate: 1}
-          - {mode: samples, replicate: 2}
-          - {mode: samples, replicate: 3}
-          - {mode: samples, replicate: 4}
+        replicate: [1, 2]
+    env:
+      MODE: release
+      REP: ${{ matrix.replicate }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps: &measure
@@ -129,6 +93,8 @@ jobs:
           git diff --exit-code -- pnpm-lock.yaml
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
+          github-token: ${{ github.token }}
+          run-id: 50959757860
           name: runtime-T
           path: builds/runtime-T
       - name: Link the main CLI to its own core and binding
@@ -138,44 +104,29 @@ jobs:
           tar xf "$root/runtime.tar" -C "$root"
           ln -s ../../packages/rspack "$root/node_modules/@rspack/core"
           ln -s ../../crates/node_binding "$root/node_modules/@rspack/binding"
-      - name: Install isolated npm versions
-        run: |
-          for version in 2.0.0 2.3.0; do
-            npm ci --prefix "scripts/releases/$version" --ignore-scripts --no-audit --no-fund
-          done
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: matrix.mode == 'counts'
+        if: env.MODE == 'live'
         with:
-          github-token: ${{ github.token }}
-          run-id: 50957385217
-          pattern: 'meter-[DAER]'
+          pattern: meter-*
           path: meters
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: matrix.mode == 'counts'
-        with:
-          name: meter-T
-          path: meters
-      - name: Compare five versions with JS and CSS minification
-        env:
-          REPLICATE: ${{ matrix.replicate }}
-          MEASURE_ALLOC: ${{ matrix.mode == 'counts' && '1' || '0' }}
-        run: node scripts/paired.mjs
+      - name: Compare Dashboard memory
+        run: node scripts/dashboard-memory.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: ${{ matrix.mode }}-${{ matrix.replicate }}
-          path: samples.json
+          name: ${{ env.MODE }}-${{ matrix.replicate }}
+          path: memory.json
           if-no-files-found: warn
 
   allocations:
-    needs: [prepare, meter]
+    needs: meter
     strategy:
-      fail-fast: false
       matrix:
-        include:
-          - {mode: counts, replicate: 1}
-          - {mode: counts, replicate: 2}
+        replicate: [1, 2]
+    env:
+      MODE: live
+      REP: ${{ matrix.replicate }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps: *measure

@@ -23,7 +23,7 @@ function dashboardStyles() {
           filename,
           code,
           cssModules: isModule(id),
-          minify: true,
+          minify: process.env.BENCH_MINIFY !== '0',
         });
         stylesheets.set(filename, result.code.toString());
 
@@ -93,7 +93,7 @@ export default defineConfig({
     entryFileNames: '[name].js',
     chunkFileNames: 'assets/[name]-[hash].js',
     assetFileNames: 'assets/[name]-[hash][extname]',
-    sourcemap: true,
-    minify: true,
+    sourcemap: process.env.BENCH_MAP !== '0',
+    minify: process.env.BENCH_MINIFY !== '0',
   },
 });

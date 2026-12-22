@@ -8,7 +8,7 @@ export default defineConfig({
   mode: 'production',
   optimization: { minimize: process.env.BENCH_MINIFY !== '0' },
   entry: './src/index.tsx',
-  devtool: 'source-map',
+  devtool: process.env.BENCH_MAP === '0' ? false : 'source-map',
   target: 'web',
   performance: false,
   resolve: {
